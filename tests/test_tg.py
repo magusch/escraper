@@ -1,6 +1,6 @@
 import pytest
 import requests
-from datetime import datetime
+from datetime import datetime, timedelta, timezone
 from pathlib import Path
 
 from escraper.parsers import Telegram
@@ -147,3 +147,29 @@ def test_tg_custom_tags(requests_get_channel):
     assert hasattr(posts[0], 'url')
     # Should not have other attributes
     assert not hasattr(posts[0], 'full_text')
+
+
+def test_tg_preview_reads_footer_timestamp_and_skips_old_or_undated_posts(monkeypatch):
+    now = datetime.now(timezone.utc).replace(microsecond=0)
+    published_at = now - timedelta(hours=4)
+    old = now - timedelta(days=10)
+    html = f'''
+    <div class="tgme_widget_message" data-post="scha_kazan/1">
+      <a class="tgme_widget_message_date"><time class="time" datetime="{old.isoformat()}"></time></a>
+    </div>
+    <div class="tgme_widget_message" data-post="scha_kazan/2">
+      <time class="message_video_duration">0:45</time>
+      <div class="tgme_widget_message_text">Анонс концерта</div>
+      <a class="tgme_widget_message_date"><time class="time" datetime="{published_at.isoformat()}"></time></a>
+    </div>
+    <div class="tgme_widget_message" data-post="scha_kazan/3">
+      <div class="tgme_widget_message_text">Публикация без даты</div>
+    </div>
+    '''
+    scraper = Telegram(use_proxy=False)
+    monkeypatch.setattr(scraper, "_request_get", lambda url: Response(ok=True, text=html))
+
+    [post] = list(scraper.get_events({"channels": ["scha_kazan"], "days": 3}))
+    assert post.id == "TG-scha_kazan-2"
+    assert post.date_from == published_at
+    assert post.date_to == published_at

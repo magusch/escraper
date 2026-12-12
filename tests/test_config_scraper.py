@@ -513,8 +513,8 @@ def test_config_erarta_news_promoted_cards(monkeypatch):
 def test_config_sites_grouped_by_city():
     from escraper.parsers.configs import SITES_BY_CITY
 
-    assert set(SITES_BY_CITY["kazan"]) == {"tatfil", "tatmuseum"}
-    assert "erarta" in SITES_BY_CITY["spb"]
+    assert set(SITES_BY_CITY["kazan"]) == {"tatfil", "tatmuseum", "kamal"}
+    assert {"erarta", "manege", "rosphoto"} <= SITES_BY_CITY["spb"].keys()
     for city, sites in SITES_BY_CITY.items():
         for name, cfg in sites.items():
             assert cfg["city"] == city
@@ -822,3 +822,69 @@ def test_config_as_dict_in_get_event(requests_get_event):
 def test_config_unknown_site_string():
     with pytest.raises(ValueError, match="Unknown site"):
         list(ConfigScraper().get_events(request_params={"site": "nonexistent"}))
+
+
+def test_kamal_uses_the_year_from_the_ticket_page(monkeypatch):
+    year = datetime.now(MSK).year + 1
+    listing = """
+    <div class="afisha-card">
+      <p class="afisha-card__time">19:00</p>
+      <h5 class="afisha-card__name">Шостакович в Казани</h5>
+      <p class="categories__category_custom"><span>Х.Такташа, 74. Универсальный зал</span></p>
+      <div class="afisha-card__buttons"><a href="/poster/155531/" class="button-main">купить билет</a></div>
+    </div>
+    <div class="afisha-card">
+      <p class="afisha-card__time">19:00</p>
+      <h5 class="afisha-card__name">Татарский гитарник</h5>
+      <p class="categories__category_custom"><span>Комплекс «ШАРЫК КЛУБЫ» (Татарстан, 8)</span></p>
+      <div class="afisha-card__buttons"><a href="/poster/156283/" class="button-main">купить билет</a></div>
+    </div>
+    """
+    pages = {
+        "https://kamalteatr.ru/poster/": listing,
+        "https://kamalteatr.ru/poster/155531/": f'<p class="buy-ticket__date">16.01.{year}</p>',
+        "https://kamalteatr.ru/poster/156283/": '<p class="buy-ticket__date"></p>',
+    }
+    scraper = ConfigScraper(use_proxy=False)
+    monkeypatch.setattr(
+        scraper, "_request_get", lambda url: Response(ok=True, text=pages[url])
+    )
+
+    [event] = list(scraper.get_events({"site": "kamal"}))
+    assert event.id == "CFG-KAML-155531"
+    assert event.date_from == MSK.localize(datetime(year, 1, 16, 19))
+    assert event.adress == "Х.Такташа, 74. Универсальный зал"
+
+
+def test_rosphoto_filters_archive_rows_before_fetching_details(monkeypatch):
+    today = datetime.now(MSK).date()
+    start = today - timedelta(days=4)
+    end = today + timedelta(days=5)
+    listing = f"""
+    <table><tbody class="searchable">
+      <tr><td nowrap>{start:%d.%m.%Y} - {end:%d.%m.%Y}</td>
+        <td><a href="/events/new-exhibit/">Выставка</a></td><td></td><td>Выставка</td></tr>
+      <tr><td nowrap>14.01.2020 - 05.02.2020</td>
+        <td><a href="/events/old-exhibit/">Архив</a></td><td></td><td>Выставка</td></tr>
+    </tbody></table>
+    """
+    pages = {
+        "https://rosphoto.org/events/": listing,
+        "https://rosphoto.org/events/new-exhibit/": """
+        <section id="title-background" data-imagehor="/photos/exhibit.jpg">
+          <div class="duration-in-cover"><span class="time-in-cover">в 18:30:00</span></div>
+        </section>
+        <div class="row entry hyphenate"><p>Пикториальная фотография</p></div>
+        """,
+    }
+    scraper = ConfigScraper(use_proxy=False)
+    monkeypatch.setattr(
+        scraper, "_request_get", lambda url: Response(ok=True, text=pages[url])
+    )
+
+    [event] = list(scraper.get_events({"site": "rosphoto"}))
+    assert event.date_from.date() == start
+    assert (event.date_from.hour, event.date_from.minute) == (18, 30)
+    assert event.date_to.date() == end
+    assert event.poster_imag == "https://rosphoto.org/photos/exhibit.jpg"
+    assert event.full_text == "Пикториальная фотография"

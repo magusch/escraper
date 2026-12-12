@@ -73,4 +73,28 @@ KAZAN_SITES = {
         "default_address": "Кремлёвская ул., 2",
         "default_place": "Национальный музей Республики Татарстан",
     },
+
+    "kamal": {
+        "name": "kamal",
+        "source": "KAML",
+        "city": "kazan",
+        "base_url": "https://kamalteatr.ru",
+        "listing_url": "/poster/",
+        # Keep on-sale sessions with an explicit address at one of the two venues.
+        "card_selector": (
+            ".afisha-card:has(a.button-main:not(.disabled)[href^='/poster/'])"
+            ":has(span:-soup-contains('Такташа', 'Татарстан, 8'))"
+        ),
+        "card_title_selector": ".afisha-card__name",
+        "card_link_selector": ".afisha-card__buttons a.button-main:not(.disabled)[href^='/poster/']",
+        "card_time_selector": ".afisha-card__time",
+        "card_image_selector": ".afisha-card__img img",
+        "card_image_attr": "src",
+        "card_description_selector": ".afisha-card__description",
+        "card_address_selector": ".categories__category_custom span",
+        "detail_date_selector": ".buy-ticket__date",
+        "require_date": True,
+        "active_only": True,
+        "default_place": "Театр Камала",
+    },
 }

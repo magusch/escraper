@@ -215,8 +215,8 @@ class Telegram(BaseParser):
 
             # Parse post date (for additional filtering)
             post_date = self._extract_post_date(message)
-            if post_date and post_date < cutoff_date:
-                # Don't break here - just skip old posts, there might be newer ones
+            if post_date is None or post_date < cutoff_date:
+                # Continue past old or undated posts, including pinned messages.
                 # (in case of pinned posts or reordering)
                 continue
 
@@ -235,8 +235,10 @@ class Telegram(BaseParser):
 
     def _extract_post_date(self, message):
         """Extract datetime from a post message."""
-        time_elem = message.find("time", class_="datetime")
-        if time_elem and time_elem.get("datetime"):
+        time_elem = message.select_one(".tgme_widget_message_date time[datetime]")
+        if time_elem is None:
+            time_elem = message.select_one("time.datetime[datetime]")
+        if time_elem is not None:
             try:
                 return datetime.fromisoformat(
                     time_elem["datetime"].replace("Z", "+00:00")

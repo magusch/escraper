@@ -245,6 +245,7 @@ class ConfigScraper(BaseParser):
 
         title = self._extract_field(card, config.get("card_title_selector")) or ""
         date_str = self._extract_field(card, config.get("card_date_selector"))
+        time_str = self._extract_field(card, config.get("card_time_selector"))
         image = self._extract_field(
             card, config.get("card_image_selector"), config.get("card_image_attr")
         )
@@ -274,6 +275,7 @@ class ConfigScraper(BaseParser):
             "url": full_url,
             "title": title,
             "date_str": date_str,
+            "time": time_str,
             "image": image,
         }
         if category:
@@ -334,12 +336,20 @@ class ConfigScraper(BaseParser):
                     if place:
                         data["place"] = place
 
-                if not data.get("date_str"):
+                detail_date_selector = config.get("detail_date_selector")
+                if detail_date_selector:
+                    data["date_str"] = self._extract_field(soup, detail_date_selector)
+                elif not data.get("date_str"):
                     data["date_str"] = self._extract_field(soup, ".date")
 
                 price = self._extract_field(soup, config.get("price_selector"))
                 if price:
                     data["price"] = price
+
+                if not data.get("image") and config.get("detail_image_selector"):
+                    data["image"] = self._extract_field(
+                        soup, config["detail_image_selector"], config.get("detail_image_attr")
+                    )
 
                 if not data.get("image"):
                     for sel in [".col-sm-8 img[src*='/upload/']", "img[src*='/upload/']"]:
@@ -347,6 +357,9 @@ class ConfigScraper(BaseParser):
                         if img:
                             data["image"] = img.get("src")
                             break
+
+        if config.get("detail_date_selector") and not self._allowed_card_date(data, config):
+            return None
 
         data.setdefault("title", "")
         data.setdefault("description", "")
@@ -434,6 +447,19 @@ class ConfigScraper(BaseParser):
                 if link and link.get("href"):
                     page_urls.append(urljoin(config["base_url"], link["href"]))
 
+    def _allowed_card_date(self, data, config):
+        if not (config.get("require_date") or config.get("active_only")):
+            return True
+        fmt = config.get("date_format", "%d.%m.%Y")
+        start, end, _ = self._parse_date_range(data.get("date_str"), fmt)
+        final_day = end or start
+        if final_day is None:
+            return False
+        return (
+            not config.get("active_only")
+            or final_day.date() >= datetime.now(self.TIMEZONE).date()
+        )
+
     def _events_from_cards(
         self, cards, config, site, tags, listing_slug, seen_ids, existed_event_ids
     ):
@@ -442,13 +468,8 @@ class ConfigScraper(BaseParser):
             if not card_data or not card_data.get("title"):
                 continue
 
-            # Optionally skip cards with no parseable date (announcements,
-            # open calls, programme teasers)
-            if config.get("require_date"):
-                fmt = config.get("date_format", "%d.%m.%Y")
-                d_from, d_to, _ = self._parse_date_range(card_data.get("date_str"), fmt)
-                if d_from is None and d_to is None:
-                    continue
+            if not config.get("detail_date_selector") and not self._allowed_card_date(card_data, config):
+                continue
 
             url = card_data["url"]
 
