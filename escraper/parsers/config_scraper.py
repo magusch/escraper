@@ -67,7 +67,7 @@ class ConfigScraper(BaseParser):
         return None
 
     @staticmethod
-    def _parse_russian_date(text):
+    def _parse_russian_date(text, reference=None):
         """Parse Russian date like '1 февраля', '21 ноября 2025'."""
         if not text:
             return None
@@ -83,15 +83,22 @@ class ConfigScraper(BaseParser):
                 continue
 
             day = int(match.group(1))
-            year = int(match.group(3)) if match.group(3) else datetime.now().year
+            year = int(match.group(3)) if match.group(3) else (reference or datetime.now()).year
             try:
-                return datetime(year, month, day)
+                result = datetime(year, month, day)
+                if reference and not match.group(3):
+                    distance = (result - reference).days
+                    if distance < -183:
+                        result = result.replace(year=year + 1)
+                    elif distance > 183:
+                        result = result.replace(year=year - 1)
+                return result
             except ValueError:
                 return None
         return None
 
     @staticmethod
-    def _parse_russian_date_range(text):
+    def _parse_russian_date_range(text, reference=None):
         """Parse Russian date strings with optional time.
 
         Supports:
@@ -122,7 +129,7 @@ class ConfigScraper(BaseParser):
 
         match = re.match(r'(\d{1,2})\s*[-–—]\s*(\d{1,2})\s+(\S+(?:\s+\d{4})?)', text)
         if match:
-            d_to = ConfigScraper._parse_russian_date(f"{match.group(2)} {match.group(3)}")
+            d_to = ConfigScraper._parse_russian_date(f"{match.group(2)} {match.group(3)}", reference)
             if d_to:
                 d_from = d_to.replace(day=int(match.group(1))) if int(match.group(1)) <= d_to.day else None
                 return d_from, d_to, time_str
@@ -130,26 +137,26 @@ class ConfigScraper(BaseParser):
         # "с X по Y" pattern
         match = re.match(r'[сС]\s+(.+?)\s+(?:по|до)\s+(.+)', text)
         if match:
-            d_from = ConfigScraper._parse_russian_date(match.group(1))
-            d_to = ConfigScraper._parse_russian_date(match.group(2))
+            d_from = ConfigScraper._parse_russian_date(match.group(1), reference)
+            d_to = ConfigScraper._parse_russian_date(match.group(2), reference)
             return d_from, d_to, time_str
 
         # "X – Y" pattern (dash-separated range)
         parts = re.split(r'\s+-\s+|\s*[–—]\s*', text)
         if len(parts) == 2:
-            d_from = ConfigScraper._parse_russian_date(parts[0])
-            d_to = ConfigScraper._parse_russian_date(parts[1])
+            d_from = ConfigScraper._parse_russian_date(parts[0], reference)
+            d_to = ConfigScraper._parse_russian_date(parts[1], reference)
             if d_from or d_to:
                 return d_from, d_to, time_str
 
         # "по Y" / "до Y" only
         match = re.match(r'(?:по|до)\s+(.+)', text)
         if match:
-            d_to = ConfigScraper._parse_russian_date(match.group(1))
+            d_to = ConfigScraper._parse_russian_date(match.group(1), reference)
             return None, d_to, time_str
 
         # Single date
-        d_from = ConfigScraper._parse_russian_date(text)
+        d_from = ConfigScraper._parse_russian_date(text, reference)
         return d_from, None, time_str
 
     @staticmethod
@@ -160,6 +167,10 @@ class ConfigScraper(BaseParser):
         """
         if not date_str:
             return None, None, None
+
+        if date_format == "russian_nearby":
+            reference = datetime.now(BaseParser.TIMEZONE).replace(tzinfo=None)
+            return ConfigScraper._parse_russian_date_range(date_str, reference)
 
         if date_format == "russian":
             return ConfigScraper._parse_russian_date_range(date_str)
@@ -278,6 +289,9 @@ class ConfigScraper(BaseParser):
             "time": time_str,
             "image": image,
         }
+        card_id_attr = config.get("card_id_attr")
+        if card_id_attr and card.get(card_id_attr):
+            data["card_id"] = card[card_id_attr]
         if category:
             data["category"] = category
         if description:
@@ -304,10 +318,17 @@ class ConfigScraper(BaseParser):
         data.setdefault("url", event_url)
 
         # Fetch detail page unless skip_detail is set
-        if not config.get("skip_detail"):
-            response = self._request_get(event_url)
-            if response:
-                soup = BeautifulSoup(response.text, "lxml")
+        detail_url = urlparse(event_url)
+        fragment = detail_url.fragment
+        scope_selector = config.get("fragment_scope_selector") if re.fullmatch(r"[\w-]+", fragment) else None
+        skip_path = detail_url.path.rstrip("/") in config.get("detail_skip_paths", ())
+        if not config.get("skip_detail") and (scope_selector or not skip_path):
+            request_url = detail_url._replace(fragment="").geturl() if scope_selector else event_url
+            response = self._request_get(request_url)
+            soup = BeautifulSoup(response.text, "lxml") if response else None
+            if soup is not None and scope_selector:
+                soup = soup.select_one(scope_selector.format(fragment=fragment))
+            if soup is not None:
 
                 if not data.get("title"):
                     title = self._extract_field(soup, "h1")
@@ -316,12 +337,14 @@ class ConfigScraper(BaseParser):
                     data["title"] = title or ""
 
                 desc_selector = config.get("description_selector")
-                if config.get("description_all") and desc_selector:
+                if scope_selector:
+                    desc_selector = config.get("fragment_description_selector", desc_selector)
+                if (scope_selector or config.get("description_all")) and desc_selector:
                     # Description split over sibling blocks (<p>…</p><p>…</p>)
                     parts = (el.get_text(" ", strip=True) for el in soup.select(desc_selector))
                     description = "\n".join(p for p in parts if p)
                 else:
-                    description = self._extract_field(soup, desc_selector)
+                    description = self._extract_field(soup, desc_selector, config.get("description_attr"))
                 if description:
                     data["description"] = self.remove_html_tags(description)
                 else:
@@ -341,6 +364,10 @@ class ConfigScraper(BaseParser):
                     data["date_str"] = self._extract_field(soup, detail_date_selector)
                 elif not data.get("date_str"):
                     data["date_str"] = self._extract_field(soup, ".date")
+
+                ticket = self._extract_field(soup, config.get("detail_ticket_selector"), "href")
+                if ticket:
+                    data["ticket_url"] = urljoin(event_url, ticket)
 
                 price = self._extract_field(soup, config.get("price_selector"))
                 if price:
@@ -473,22 +500,7 @@ class ConfigScraper(BaseParser):
 
             url = card_data["url"]
 
-            # Pre-compute event_id for dedup (same logic as _id)
-            prefix = f"{self.source}-{config['source']}-"
-            max_slug = 30 - len(prefix)
-            slug = self._slug_from_url(url)
-            base_host = urlparse(config.get("base_url", "")).netloc
-            url_host = urlparse(url).netloc
-            if (slug and slug != listing_slug
-                    and url_host == base_host
-                    and len(slug) <= max_slug):
-                event_id = f"{prefix}{slug}"
-            else:
-                title = card_data["title"]
-                if title and not title[0].isalnum():
-                    title = title[2:].strip()
-                salt = card_data.get("date_str") or ""
-                event_id = f"{prefix}{self._make_short_id(title, max_slug, salt=salt)}"
+            event_id = self._event_id(card_data, config, listing_slug)
             if event_id in existed_event_ids or event_id in seen_ids:
                 continue
             seen_ids.add(event_id)
@@ -577,8 +589,10 @@ class ConfigScraper(BaseParser):
         date_from, date_to, time_str = self._parse_date_range(date_str, fmt)
 
         # Closing time like "с 12:00 до 22:00" from date string or detail page
-        time_str = time_str or event_data.get("time", "")
-        closing = re.search(r"до\s*(\d{1,2}):(\d{2})", time_str) if time_str else None
+        closing_pattern = r"до\s*(\d{1,2}):(\d{2})"
+        closing = re.search(closing_pattern, time_str or "") or re.search(
+            closing_pattern, event_data.get("time") or ""
+        )
 
         if date_to:
             if closing:
@@ -604,25 +618,25 @@ class ConfigScraper(BaseParser):
         return event_data.get("date_str")
 
     def _id(self, event_data):
-        source = self._current_config.get("source", self.source)
+        config = self._current_config
+        base_url = config.get("base_url", "")
+        listing_slug = self._slug_from_url(base_url + config.get("listing_url", "/"))
+        return self._event_id(event_data, config, listing_slug)
+
+    def _event_id(self, event_data, config, listing_slug):
+        source = config.get("source", self.source)
         prefix = f"{self.source}-{source}-"
         max_slug = 30 - len(prefix)
+        card_id = event_data.get("card_id", "")
+        if len(card_id) <= max_slug and re.fullmatch(r"[\w-]+", card_id):
+            return prefix + card_id
 
         url = event_data.get("url", "")
-        base_url = self._current_config.get("base_url", "")
-        base_host = urlparse(base_url).netloc
-        url_host = urlparse(url).netloc
-
         slug = self._slug_from_url(url)
-        listing_slug = self._slug_from_url(
-            base_url + self._current_config.get("listing_url", "/")
-        )
-
-        # Use URL slug only if same domain, unique, and short enough
-        if (slug and slug != listing_slug
-                and url_host == base_host
-                and len(slug) <= max_slug):
-            return f"{prefix}{slug}"
+        base_host = urlparse(config.get("base_url", "")).netloc
+        url_host = urlparse(url).netloc
+        if slug and slug != listing_slug and url_host == base_host and len(slug) <= max_slug:
+            return prefix + slug
 
         # Otherwise generate from title (+ date, to tell recurring events apart)
         title = event_data.get("title", "")
@@ -636,7 +650,7 @@ class ConfigScraper(BaseParser):
         return event_data.get("url", "")
 
     def _ticket_url(self, event_data):
-        return event_data.get("url", "")
+        return event_data.get("ticket_url") or event_data.get("url", "")
 
     def _place_name(self, event_data):
         default = self._current_config.get("default_place", "")

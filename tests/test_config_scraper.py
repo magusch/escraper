@@ -8,7 +8,7 @@ from datetime import datetime, timedelta
 from pathlib import Path
 
 from escraper.parsers import ConfigScraper
-from escraper.parsers.config_scraper import SITES
+from escraper.parsers.config_scraper import MONTHS_RU, SITES
 
 from .testing import Response
 
@@ -888,3 +888,64 @@ def test_rosphoto_filters_archive_rows_before_fetching_details(monkeypatch):
     assert event.date_to.date() == end
     assert event.poster_imag == "https://rosphoto.org/photos/exhibit.jpg"
     assert event.full_text == "Пикториальная фотография"
+
+
+def test_thirdplace_keeps_distinct_sessions_for_reused_links(monkeypatch):
+    tomorrow = datetime.now(MSK) + timedelta(days=1)
+    period = tomorrow.strftime("%d.%m.%Y")
+    date_text = f"{tomorrow.day} {next(month for month, number in MONTHS_RU.items() if number == tomorrow.month)} {tomorrow.year}"
+    cards = "".join(
+        f'''
+        <div class="js-product" data-product-lid="{card_id}">
+          <a class="js-product-link" href="{href}"></a>
+          <div class="js-product-name">{title}</div>
+          <div class="t786__descr">{date_text} 20:30</div>
+          <div class="js-product-img" data-original="/poster.jpg"></div>
+        </div>
+        '''
+        for card_id, href, title in (
+            ("10001", "/plastic", "Сеанс 108"),
+            ("10002", "/plastic", "Принц"),
+            ("10003", "/exhibition", "Выставка"),
+            ("10004", "/cinema#film", "Фильм"),
+        )
+    )
+    listing = f'<div id="rec4135476801">{cards}</div><div id="archive">{cards}</div>'
+    ticket = "https://widget.afisha.yandex.ru/w/events/123"
+    pages = {
+        "https://third.place/": listing,
+        "https://third.place/cinema": (
+            '<div class="t-rec"><a name="other"></a></div>'
+            '<div class="t-rec"><a href="https://widget.afisha.yandex.ru/w/events/999">Чужой билет</a></div>'
+            '<div class="t-rec"><a name="film"></a></div>'
+            '<div class="t-rec"><div data-elem-type="text"><p class="tn-atom">Описание фильма</p></div>'
+            f'<a href="{ticket}">Купить билет</a></div>'
+        ),
+        "https://third.place/exhibition": (
+            '<meta property="og:description" content="Описание выставки">'
+            f'<a href="{ticket}">Купить билет</a>'
+        ),
+    }
+    scraper = ConfigScraper(use_proxy=False)
+    monkeypatch.setattr(
+        scraper, "_request_get", lambda url: Response(ok=True, text=pages[url])
+    )
+
+    events = list(scraper.get_events({"site": "thirdplace"}, existed_event_ids=["CFG-THRD-10001"]))
+    assert [event.id for event in events] == ["CFG-THRD-10002", "CFG-THRD-10003", "CFG-THRD-10004"]
+    assert events[-1].full_text == "Описание фильма"
+    assert events[-1].ticket_url == ticket
+    event = events[1]
+    assert event.date_from.strftime("%d.%m.%Y %H:%M") == f"{period} 20:30"
+    assert event.adress == "Литейный пр., 62"
+    assert event.ticket_url == ticket
+    assert event.full_text == "Описание выставки"
+
+
+def test_nearby_russian_date_infers_the_year_across_new_year():
+    parse = ConfigScraper._parse_russian_date_range
+    start, end, _ = parse("13 ноября — 31 января 2027 ежедневно с 12:00 до 20:00",
+                          datetime(2027, 1, 2))
+    assert (start, end) == (datetime(2026, 11, 13), datetime(2027, 1, 31))
+    start, _, _ = parse("3 января 20:00", datetime(2026, 12, 12))
+    assert start == datetime(2027, 1, 3)
