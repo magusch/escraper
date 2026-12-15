@@ -289,6 +289,11 @@ class ConfigScraper(BaseParser):
             "time": time_str,
             "image": image,
         }
+        ticket_selector = config.get("card_ticket_selector")
+        ticket = self._extract_field(card, ticket_selector, config.get("card_ticket_attr", "href"))
+        if ticket:
+            data["ticket_url"] = urljoin(config["base_url"], ticket)
+
         card_id_attr = config.get("card_id_attr")
         if card_id_attr and card.get(card_id_attr):
             data["card_id"] = card[card_id_attr]

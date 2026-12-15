@@ -88,6 +88,8 @@ KAZAN_SITES = {
         "card_title_selector": ".afisha-card__name",
         "card_link_selector": ".afisha-card__buttons a.button-main:not(.disabled)[href^='/poster/']",
         "card_time_selector": ".afisha-card__time",
+        "card_ticket_selector": ".afisha-card__buttons a.button-main:not(.disabled)[data-href]",
+        "card_ticket_attr": "data-href",
         "card_image_selector": ".afisha-card__img img",
         "card_image_attr": "src",
         "card_description_selector": ".afisha-card__description",
